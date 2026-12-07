@@ -105,6 +105,7 @@ cat /root/intruder_key.pub >> /home/alice/.ssh/authorized_keys
 mkdir -p /etc/cron.d && echo '*/5 * * * * root /tmp/.x' > /etc/cron.d/e2e-intruder
 echo 'e2ebob ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/e2ebob && chmod 440 /etc/sudoers.d/e2ebob
 
-sleep 35
+# A new listener is reported once it has stayed a minute (MinListenAge).
+sleep 80
 log "agent journal"
 journalctl -u yomins-agent --no-pager -o cat | grep -E 'level=(WARN|ERROR)|auth:|logs: collecting' | head -40

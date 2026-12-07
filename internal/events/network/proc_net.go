@@ -21,9 +21,12 @@ type listenEntry struct {
 	Proto     string // "tcp" or "tcp6"
 	LocalIP   string
 	LocalPort uint16
+	UID       int    // the socket's owner; -1 when unreadable
+	Inode     uint64 // the socket's inode: finds the process holding it; 0 when unreadable
 }
 
-// key returns a unique string identifier for this listener.
+// key returns a unique string identifier for this listener (the address, not
+// the socket: a restarted daemon is not a new listener).
 func (e listenEntry) key() string {
 	return fmt.Sprintf("%s:%s:%d", e.Proto, e.LocalIP, e.LocalPort)
 }
@@ -87,11 +90,16 @@ func parseProcNetTCP(path, proto string) (listeners []listenEntry, total int, er
 		if parseErr != nil {
 			continue
 		}
-		listeners = append(listeners, listenEntry{
-			Proto:     proto,
-			LocalIP:   ip,
-			LocalPort: port,
-		})
+		entry := listenEntry{Proto: proto, LocalIP: ip, LocalPort: port, UID: -1}
+		if len(fields) > 9 {
+			if uid, err := strconv.Atoi(fields[7]); err == nil {
+				entry.UID = uid
+			}
+			if inode, err := strconv.ParseUint(fields[9], 10, 64); err == nil {
+				entry.Inode = inode
+			}
+		}
+		listeners = append(listeners, entry)
 	}
 	return listeners, total, scanner.Err()
 }

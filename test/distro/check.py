@@ -83,6 +83,11 @@ check(re.search(r'^restart_scan_ok\{[^}]*\} 1', metrics, re.M) is not None or re
 check(re.search(r'^system_services_restart_required', metrics, re.M) is not None, "system_services_restart_required")
 check(count("network.connection_open", lambda e: (e.get("network") or {}).get("local_port") == 2222) >= 1,
       "network.connection_open :2222")
+# The socket's user always; the program only when the agent may look into
+# the process (root's sshd: not without CAP_SYS_PTRACE, which the unit lacks).
+check(count("network.suspicious_port", lambda e: (e.get("network") or {}).get("local_port") == 2222
+            and actor(e).get("user") == "root") >= 1,
+      "network.suspicious_port :2222 names its user root")
 
 print(f"{len(evs)} events; " + ("all checks passed" if not failures else f"{len(failures)} failed"))
 sys.exit(1 if failures else 0)

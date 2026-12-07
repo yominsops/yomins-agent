@@ -16,9 +16,16 @@ type Config struct {
 	PollInterval       time.Duration // default: 5s
 	ScanDeltaThreshold int           // minimum connection delta to consider a scan; default: 50
 	ScanMultiplier     float64       // alert when count > prev × multiplier; default: 2.0
-	Host               events.HostInfo
-	Agent              events.AgentInfo
+	// MinListenAge is how long a new listener must stay before it is reported:
+	// passive FTP and similar open a listening port for a few seconds per
+	// transfer. NewCollector defaults it to DefaultMinListenAge; 0 reports at once.
+	MinListenAge time.Duration
+	Host         events.HostInfo
+	Agent        events.AgentInfo
 }
+
+// DefaultMinListenAge: a listener that goes within a minute is not reported.
+const DefaultMinListenAge = time.Minute
 
 // listenerScanner is a function that returns the current LISTEN sockets and
 // total connection count. Decoupled from /proc to allow injection in tests.
@@ -28,12 +35,18 @@ type listenerScanner func() ([]listenEntry, int, error)
 type Collector struct {
 	cfg        Config
 	scanner    listenerScanner
-	prevListen map[string]listenEntry // key → entry
+	owner      socketOwner
+	now        func() time.Time
+	prevListen map[string]listenEntry // key → entry: known (reported or there from the start)
+	pending    map[string]time.Time   // key → first seen: new, not yet old enough to report
 	prevTotal  int
 }
 
 // NewCollector creates a new NetworkCollector.
 func NewCollector(cfg Config) *Collector {
+	if cfg.MinListenAge == 0 {
+		cfg.MinListenAge = DefaultMinListenAge
+	}
 	return newCollectorWithScanner(cfg, scanListeners)
 }
 
@@ -52,7 +65,10 @@ func newCollectorWithScanner(cfg Config, scanner listenerScanner) *Collector {
 	return &Collector{
 		cfg:        cfg,
 		scanner:    scanner,
+		owner:      findSocketOwner,
+		now:        func() time.Time { return time.Now().UTC() },
 		prevListen: make(map[string]listenEntry),
+		pending:    make(map[string]time.Time),
 	}
 }
 
@@ -98,19 +114,35 @@ func (c *Collector) poll() []events.Event {
 		return nil
 	}
 
-	now := time.Now().UTC()
+	now := c.now()
 	var evs []events.Event
 
-	// Detect new listeners.
+	// Detect new listeners: reported once they have stayed MinListenAge, so a
+	// port open for a moment (a passive FTP transfer) is not; one that goes
+	// and comes back is new again.
 	currentListen := make(map[string]listenEntry, len(listeners))
+	pending := make(map[string]time.Time)
 	for _, l := range listeners {
-		currentListen[l.key()] = l
-		if _, known := c.prevListen[l.key()]; !known {
-			evs = append(evs, c.makeConnectionOpenEvent(l, now))
-			evs = append(evs, c.makeSuspiciousPortEvent(l, now))
+		k := l.key()
+		if _, known := c.prevListen[k]; known {
+			currentListen[k] = l
+			continue
 		}
+		first, seen := c.pending[k]
+		if !seen {
+			first = now
+		}
+		if now.Sub(first) < c.cfg.MinListenAge {
+			pending[k] = first
+			continue
+		}
+		currentListen[k] = l
+		proc, actor := c.owner(l)
+		evs = append(evs, c.makeConnectionOpenEvent(l, proc, actor, now))
+		evs = append(evs, c.makeSuspiciousPortEvent(l, proc, actor, now))
 	}
 	c.prevListen = currentListen
+	c.pending = pending
 
 	// Detect connection burst.
 	delta := total - c.prevTotal
@@ -124,7 +156,7 @@ func (c *Collector) poll() []events.Event {
 	return evs
 }
 
-func (c *Collector) makeConnectionOpenEvent(l listenEntry, now time.Time) events.Event {
+func (c *Collector) makeConnectionOpenEvent(l listenEntry, proc *events.ProcessDetail, actor *events.ActorInfo, now time.Time) events.Event {
 	return events.Event{
 		ID:        uuid.New().String(),
 		Timestamp: now,
@@ -138,11 +170,13 @@ func (c *Collector) makeConnectionOpenEvent(l listenEntry, now time.Time) events
 			LocalPort: l.LocalPort,
 			Proto:     l.Proto,
 		},
-		Tags: []string{"network", "listen"},
+		Process: proc,
+		Actor:   actor,
+		Tags:    []string{"network", "listen"},
 	}
 }
 
-func (c *Collector) makeSuspiciousPortEvent(l listenEntry, now time.Time) events.Event {
+func (c *Collector) makeSuspiciousPortEvent(l listenEntry, proc *events.ProcessDetail, actor *events.ActorInfo, now time.Time) events.Event {
 	return events.Event{
 		ID:         uuid.New().String(),
 		Timestamp:  now,
@@ -157,7 +191,9 @@ func (c *Collector) makeSuspiciousPortEvent(l listenEntry, now time.Time) events
 			LocalPort: l.LocalPort,
 			Proto:     l.Proto,
 		},
-		Tags: []string{"network", "suspicious_port"},
+		Process: proc,
+		Actor:   actor,
+		Tags:    []string{"network", "suspicious_port"},
 	}
 }
 
