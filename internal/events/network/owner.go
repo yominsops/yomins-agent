@@ -57,7 +57,7 @@ func pidOfSocket(root string, inode uint64) int32 {
 		return 0
 	}
 	names, err := d.Readdirnames(-1)
-	d.Close()
+	_ = d.Close()
 	if err != nil {
 		return 0
 	}
@@ -101,7 +101,7 @@ func processDetail(root string, pid int32) *events.ProcessDetail {
 				break
 			}
 		}
-		f.Close()
+		_ = f.Close()
 	}
 	return p
 }
