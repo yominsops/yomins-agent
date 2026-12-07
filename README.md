@@ -404,7 +404,7 @@ Default suspicious patterns (configurable via `--suspicious-patterns`):
 
 | Event | Trigger | Data source |
 |---|---|---|
-| `network.connection_open` | New port in LISTEN state that stays at least a minute (passive FTP and the like open ports for seconds; those are skipped). Carries the process holding the socket (`process`) and its user (`actor`) | `/proc/net/tcp`, `/proc/net/tcp6`, `/proc/<pid>/fd` |
+| `network.connection_open` | New port in LISTEN state that stays at least a minute (passive FTP and the like open ports for seconds; those are skipped). Carries the socket's user (`actor`) and, when the agent may look into the process holding it (its own processes; others need `CAP_SYS_PTRACE`, which the unit does not grant), that process (`process`) | `/proc/net/tcp`, `/proc/net/tcp6`, `/proc/<pid>/fd` |
 | `network.suspicious_port` | Same trigger as `connection_open`; emitted as a `threat_activity/warning` signal alongside the audit event, with the same process and user | `/proc/net/tcp`, `/proc/net/tcp6`, `/proc/<pid>/fd` |
 | `network.scan_detected` | Total connection count doubles **and** increases by ≥50 | `/proc/net/tcp`, `/proc/net/tcp6` |
 
